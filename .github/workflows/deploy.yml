@@ -2,14 +2,27 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: pages
+  # PRs and ineligible dispatches never join the production concurrency group.
+  group: >-
+    ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.event.pull_request.number)
+       || (github.ref == 'refs/heads/main' && (github.event_name == 'push'
+           || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner
+               && github.triggering_actor == github.repository_owner))) && 'pages'
+       || format('pages-check-{0}', github.run_id) }}
   cancel-in-progress: true
 jobs:
   build:
+    if: >-
+      ${{ github.event_name == 'pull_request'
+         || (github.ref == 'refs/heads/main' && (github.event_name == 'push'
+             || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner
+                 && github.triggering_actor == github.repository_owner))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -25,11 +38,19 @@ jobs:
       - run: npm ci
       - run: npm run build
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+        if: github.event_name != 'pull_request'
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        # Rehearse packaging on same-repository PRs; never archive fork output.
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         with:
+          name: ${{ github.event_name == 'pull_request' && format('github-pages-pr-{0}', github.event.pull_request.number) || 'github-pages' }}
           path: dist
 
   deploy:
+    if: >-
+      ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push'
+         || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner
+             && github.triggering_actor == github.repository_owner)) }}
     needs: build
     environment:
       name: github-pages
